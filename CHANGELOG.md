@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.1
 - Fixed liked and disliked songs sometimes showing as unrated in History and Up next. Songs are now matched ignoring bracketed notes like "(Holiday)" or "(Remastered)" and "feat." tails, which Pandora words differently in a playlist and in your rated list. Likes and dislikes are also saved on the device, so they show straight away after a restart, and a station whose list fails to load is tried a second time.
 - Share now sends the title, artist, album, station and Pandora's link for the song (when Pandora provides one), not just the title.
 
