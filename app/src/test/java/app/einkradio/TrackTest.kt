@@ -20,4 +20,20 @@ class TrackTest {
 
     @Test fun pandoraTokenOfNormalTrackIsItsId() =
         assertEquals("abc123", track("abc123", "A", "B").pandoraToken)
+
+    @Test fun ratingKeyIgnoresBracketedNotes() =
+        assertEquals(
+            track("a", "Vince Guaraldi Trio", "Christmas Time Is Here").ratingKey,
+            track("b", "Vince Guaraldi Trio (Holiday)", "Christmas Time Is Here (Remastered)").ratingKey,
+        )
+
+    @Test fun ratingKeyIgnoresFeaturedArtist() =
+        assertEquals(track("a", "Artist", "Song").ratingKey, track("b", "Artist", "Song feat. Someone").ratingKey)
+
+    @Test fun shareTextHasSongAlbumStationAndLink() {
+        val t = Track("a", "Winter Wonderland", "Frank Sinatra", "Christmas Songs", null, emptyList(), "", shareUrl = "https://www.pandora.com/x")
+        val text = t.shareText("Christmas Classics")
+        assertEquals(true, "Winter Wonderland" in text && "Frank Sinatra" in text && "Christmas Songs" in text)
+        assertEquals(true, "Christmas Classics" in text && text.endsWith("https://www.pandora.com/x"))
+    }
 }

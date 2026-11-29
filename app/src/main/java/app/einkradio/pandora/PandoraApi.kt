@@ -38,18 +38,46 @@ data class Track(
     val stationToken: String? = null,
     /** Pandora's own rating for the song: 1 if it is already thumbed up, otherwise 0. */
     val rating: Int = 0,
+    /** Pandora's web page for the song, if it gave one; used when sharing. */
+    val shareUrl: String? = null,
 ) {
     /**
      * Identifies a song by artist and title, the same on every station. Pandora gives each play a
      * fresh track token, so ratings (which belong to the song) can't be matched on that.
      */
-    val ratingKey: String get() = "${artist.trim().lowercase()}|${title.trim().lowercase()}"
+    val ratingKey: String get() = "${simplify(artist)}|${simplify(title)}"
+
+    /** What to send when sharing the song: title, artist, album, the station and Pandora's link if known. */
+    fun shareText(stationName: String?): String = buildString {
+        append("♪ ").append(title)
+        if (artist.isNotBlank()) append(" — ").append(artist)
+        if (album.isNotBlank()) append("\nAlbum: ").append(album)
+        if (!stationName.isNullOrBlank()) append("\nStation: ").append(stationName)
+        append("\nHeard on Pandora")
+        shareUrl?.let { append('\n').append(it) }
+    }
 
     /**
      * The track token Pandora knows this play by. A replayed copy carries a "replay:N:" prefix on its id
      * so the queue can tell it apart; Pandora needs the original token.
      */
     val pandoraToken: String get() = if (id.startsWith("replay:")) id.removePrefix("replay:").substringAfter(':') else id
+
+    companion object {
+        private val BRACKETS = Regex("[(\\[][^)\\]]*[)\\]]")
+        private val FEATURING = Regex("\\b(feat|featuring|ft)\\b.*")
+
+        /**
+         * Reduces an artist or title to its letters and digits, without bracketed notes such as "(Holiday)" or
+         * "(Remastered)" or a "feat." tail. Pandora words the same song slightly differently in a playlist and
+         * in the list of rated songs, and an exact match would miss the rating.
+         */
+        fun simplify(text: String): String {
+            val lower = text.lowercase()
+            val core = lower.replace(BRACKETS, " ").replace(FEATURING, "").filter { it.isLetterOrDigit() }
+            return core.ifEmpty { lower.filter { it.isLetterOrDigit() } }
+        }
+    }
 }
 
 /** The songs thumbed up and down on one station. A track's [Track.id] here is its feedback id. */
@@ -169,6 +197,7 @@ class PandoraApi {
                 artUrls = art,
                 audioUrl = audio,
                 rating = o.optInt("songRating"),
+                shareUrl = o.optString("songDetailUrl").takeIf { it.isNotEmpty() }?.replaceFirst("http://", "https://"),
             )
         }
         fillMissingArt(tracks)

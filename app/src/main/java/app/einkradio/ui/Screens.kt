@@ -344,10 +344,11 @@ fun NowPlayingScreen() {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Btn("Tired of this song", Modifier.weight(1f), compact = true) { Radio.tiredOfSong() }
                     Btn("Share", compact = true) {
-                        val text = "${t.title} - ${t.artist}"
                         context.startActivity(
                             Intent.createChooser(
-                                Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text),
+                                Intent(Intent.ACTION_SEND).setType("text/plain")
+                                    .putExtra(Intent.EXTRA_SUBJECT, t.title)
+                                    .putExtra(Intent.EXTRA_TEXT, t.shareText(station?.name)),
                                 null,
                             ),
                         )

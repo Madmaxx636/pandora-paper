@@ -125,6 +125,11 @@ object Radio {
     fun init(context: Context) {
         appContext = context.applicationContext
         history.value = Prefs.loadHistory()
+        loved.value = Prefs.loadRatings("loved")
+        banned.value = Prefs.loadRatings("banned")
+        // Keep the rated songs on disk, so they still show after a restart or when Pandora's list can't load.
+        scope.launch { loved.collect { Prefs.saveRatings("loved", it) } }
+        scope.launch { banned.collect { Prefs.saveRatings("banned", it) } }
 
         // A bigger buffer downloads more of each song in one go, so the radio can sleep longer.
         // The buffer size is fixed when the player is built, so changing it needs a restart.
@@ -597,7 +602,14 @@ object Radio {
                 val results = withContext(Dispatchers.IO) {
                     coroutineScope {
                         list.map { s ->
-                            async { gate.withPermit { runCatching { api.getFeedback(s.token) }.getOrNull() } }
+                            // One retry: a station that fails once is usually fine a moment later, and a
+                            // missing station means its songs show as unrated.
+                            async {
+                                gate.withPermit {
+                                    runCatching { api.getFeedback(s.token) }.getOrNull()
+                                        ?: runCatching { api.getFeedback(s.token) }.getOrNull()
+                                }
+                            }
                         }.awaitAll()
                     }
                 }.filterNotNull()

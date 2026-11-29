@@ -226,6 +226,7 @@ object Prefs {
                 audioUrl = "",
                 stationToken = o.optString("station").takeIf { it.isNotEmpty() },
                 rating = o.optInt("rating"),
+                shareUrl = o.optString("url").takeIf { it.isNotEmpty() },
             )
         }
     } catch (e: Exception) {
@@ -239,10 +240,22 @@ object Prefs {
                 JSONObject()
                     .put("id", t.id).put("title", t.title).put("artist", t.artist).put("album", t.album)
                     .put("art", t.artUrl ?: "").put("arts", JSONArray(t.artUrls))
-                    .put("station", t.stationToken ?: "").put("rating", t.rating),
+                    .put("station", t.stationToken ?: "").put("rating", t.rating).put("url", t.shareUrl ?: ""),
             )
         }
         settings.edit().putString("history", array.toString()).apply()
+    }
+
+    /** Which songs are liked or disliked (rating key to feedback id), kept so they show before Pandora's list loads. */
+    fun loadRatings(name: String): Map<String, String> = try {
+        val o = JSONObject(settings.getString(name, "{}"))
+        o.keys().asSequence().associateWith { o.optString(it) }
+    } catch (e: Exception) {
+        emptyMap()
+    }
+
+    fun saveRatings(name: String, ratings: Map<String, String>) {
+        settings.edit().putString(name, JSONObject(ratings).toString()).apply()
     }
 
     /** Tokens of the stations played most recently, newest first. */

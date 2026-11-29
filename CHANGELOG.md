@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- Fixed liked and disliked songs sometimes showing as unrated in History and Up next. Songs are now matched ignoring bracketed notes like "(Holiday)" or "(Remastered)" and "feat." tails, which Pandora words differently in a playlist and in your rated list. Likes and dislikes are also saved on the device, so they show straight away after a restart, and a station whose list fails to load is tried a second time.
+- Share now sends the title, artist, album, station and Pandora's link for the song (when Pandora provides one), not just the title.
+
 ## 1.3.0
 - Added "Tired of this song" on the Playing screen: Pandora stops playing that song for about a month, and the app skips it. Added a Share button that sends the title and artist.
 - Fixed likes and dislikes failing on a song brought back with Replay: Pandora was sent the app's internal id instead of its own track token.
