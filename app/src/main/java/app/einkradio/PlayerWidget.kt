@@ -17,8 +17,8 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.net.Uri
-import android.view.View
 import android.widget.RemoteViews
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,7 +38,7 @@ class WidgetActions : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             PlayerWidgets.ACT_PLAY ->
-                if (Radio.track.value != null) Radio.togglePlay() else context.startActivity(openApp(context))
+                if (Radio.station.value != null) Radio.togglePlay() else context.startActivity(openApp(context))
             PlayerWidgets.ACT_SKIP -> Radio.skip()
             PlayerWidgets.ACT_REPLAY -> Radio.replay()
             PlayerWidgets.ACT_LIKE -> Radio.toggleLove()
@@ -69,6 +69,8 @@ object PlayerWidgets {
             combine(Radio.track, Radio.isPlaying, Radio.loved, Radio.station) { _, _, _, _ -> }
                 .collect { update(app) }
         }
+        // The widget follows the theme and the album art setting too.
+        scope.launch { snapshotFlow { Prefs.theme to Prefs.showArt }.collect { update(app) } }
     }
 
     private fun broadcast(context: Context, action: String, code: Int): PendingIntent =
@@ -92,7 +94,7 @@ object PlayerWidgets {
             val liked = track != null && track.ratingKey in Radio.loved.value
             val light = Prefs.theme == Prefs.THEME_WHITE
             val ink = if (light) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
-            val cover = track?.let { t -> withContext(Dispatchers.IO) { coverFor(app, t.artUrl ?: t.artUrls.firstOrNull(), Prefs.eink) } }
+            val cover = track?.takeIf { Prefs.showArt }?.let { t -> withContext(Dispatchers.IO) { coverFor(app, t.artUrl ?: t.artUrls.firstOrNull(), Prefs.eink) } }
 
             val views = RemoteViews(app.packageName, R.layout.widget_player)
             views.setInt(R.id.w_root, "setBackgroundResource", if (light) R.drawable.w_bg_light else R.drawable.w_bg_dark)
@@ -116,7 +118,6 @@ object PlayerWidgets {
             for (id in intArrayOf(R.id.w_dislike, R.id.w_replay, R.id.w_play, R.id.w_next, R.id.w_like)) {
                 views.setInt(id, "setColorFilter", ink)
             }
-            views.setViewVisibility(R.id.w_dislike, View.VISIBLE)
             views.setOnClickPendingIntent(R.id.w_dislike, broadcast(app, ACT_DISLIKE, 1))
             views.setOnClickPendingIntent(R.id.w_replay, broadcast(app, ACT_REPLAY, 2))
             views.setOnClickPendingIntent(R.id.w_play, broadcast(app, ACT_PLAY, 3))
@@ -128,6 +129,8 @@ object PlayerWidgets {
                 Intent(app, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_PLAYING, true),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
+            // With no station loaded, Play opens the app from the tap itself: a receiver isn't allowed to.
+            if (station == null) views.setOnClickPendingIntent(R.id.w_play, open)
             views.setOnClickPendingIntent(R.id.w_art, open)
             views.setOnClickPendingIntent(R.id.w_title, open)
             views.setOnClickPendingIntent(R.id.w_sub, open)

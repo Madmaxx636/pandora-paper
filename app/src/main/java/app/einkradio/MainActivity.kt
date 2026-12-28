@@ -1,9 +1,11 @@
 package app.einkradio
 
 import android.Manifest
+import android.app.SearchManager
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -46,6 +48,11 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     private fun handleIntent(intent: Intent?) {
+        if (intent?.action == MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) {
+            Radio.playSearch(intent.getStringExtra(SearchManager.QUERY).orEmpty())
+            Radio.openPlayingRequests.value += 1
+            intent.action = null // handled; don't repeat it when the screen is recreated
+        }
         if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYING, false) == true) Radio.openPlayingRequests.value += 1
     }
 

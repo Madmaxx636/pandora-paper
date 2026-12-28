@@ -53,7 +53,8 @@ object ArtCache {
         // Pandora serves the same picture at several sizes; try the large one first, then the original.
         for (candidate in listOf(url.replace(SIZE_IN_URL, "W500H500"), url).distinct()) {
             val bitmap = try { fetch(candidate) } catch (e: Exception) { null } ?: continue
-            val tmp = File(dir, "$id.tmp")
+            // A name of its own, as the car and the widget can ask for the same image at once.
+            val tmp = File.createTempFile(id, ".tmp", dir)
             tmp.outputStream().use { centreSquare(bitmap).compress(Bitmap.CompressFormat.JPEG, 90, it) }
             if (tmp.renameTo(out)) {
                 prune(dir)

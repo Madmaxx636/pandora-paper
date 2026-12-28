@@ -1,5 +1,6 @@
 package app.einkradio.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -30,11 +32,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -67,7 +71,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.max
+import androidx.compose.ui.platform.LocalDensity
 import androidx.media3.common.C
+import app.einkradio.Cast
 import app.einkradio.Prefs
 import app.einkradio.Radio
 import app.einkradio.Updater
@@ -226,13 +233,14 @@ private fun fmt(ms: Long): String {
 
 @Composable
 fun LoginScreen() {
-    var user by rememberSaveable { mutableStateOf("") }
+    val saved = remember { Prefs.savedLogin() }
+    var user by rememberSaveable { mutableStateOf(saved?.first.orEmpty()) }
     var pass by rememberSaveable { mutableStateOf("") }
     val busy by Radio.busy.collectAsState()
     val fieldShape = RoundedCornerShape(28.dp)
 
     Column(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -265,6 +273,10 @@ fun LoginScreen() {
         Btn(if (busy) "Signing in…" else "Sign in", Modifier.fillMaxWidth(), selected = true) {
             if (!busy && user.isNotBlank() && pass.isNotEmpty()) Radio.signIn(user.trim(), pass)
         }
+        if (saved != null && !busy) {
+            Spacer(Modifier.height(8.dp))
+            Btn("Try the saved login again", Modifier.fillMaxWidth()) { Radio.autoLogin() }
+        }
     }
 }
 
@@ -289,6 +301,9 @@ fun NowPlayingScreen() {
 
     val t = track
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        val castAvailable by Cast.available.collectAsState()
+        val castName by Cast.deviceName.collectAsState()
+        var casting by rememberSaveable { mutableStateOf(false) }
         station?.let {
             Text(
                 it.name,
@@ -298,6 +313,10 @@ fun NowPlayingScreen() {
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        castName?.let {
+            Text("Playing on $it", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (casting) CastDialog { casting = false }
 
         Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
             when {
@@ -342,7 +361,7 @@ fun NowPlayingScreen() {
                 Spacer(Modifier.height(8.dp))
                 val context = LocalContext.current
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Btn("Tired of this song", Modifier.weight(1f), compact = true) { Radio.tiredOfSong() }
+                    Btn("Tired of it", Modifier.weight(1f), compact = true) { Radio.tiredOfSong() }
                     Btn("Share", compact = true) {
                         context.startActivity(
                             Intent.createChooser(
@@ -353,6 +372,7 @@ fun NowPlayingScreen() {
                             ),
                         )
                     }
+                    if (castAvailable) Btn("Cast", selected = castName != null, compact = true) { casting = true }
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -387,7 +407,7 @@ fun NowPlayingScreen() {
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Btn("History", Modifier.weight(1f), selected = view == VIEW_HISTORY, compact = true) { view = VIEW_HISTORY }
-            Btn("Now playing", Modifier.weight(1f), selected = view == VIEW_NOW, compact = true) { view = VIEW_NOW }
+            Btn("Now", Modifier.weight(1f), selected = view == VIEW_NOW, compact = true) { view = VIEW_NOW }
             Btn("Up next", Modifier.weight(1f), selected = view == VIEW_QUEUE, compact = true) { view = VIEW_QUEUE }
         }
     }
@@ -400,7 +420,7 @@ private fun TrackRow(t: Track, allowLove: Boolean = true, allowBan: Boolean = tr
     val isLoved = loved.containsKey(t.ratingKey)
     val isBanned = banned.containsKey(t.ratingKey)
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(vertical = 8.dp),
+        Modifier.fillMaxWidth().height(listRowHeight()).padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (Prefs.showArt) {
@@ -445,6 +465,14 @@ private fun TrackRow(t: Track, allowLove: Boolean = true, allowBan: Boolean = tr
     }
 }
 
+/** The height of a two-line list row: at least 64 dp, more when the text size needs it. */
+@Composable
+private fun listRowHeight(): Dp {
+    // Worked out from the font scale itself: Android 14's sp-to-dp conversion shrinks large sizes, while
+    // line heights here grow in proportion, and the second line was cut off.
+    return max(64.dp, (40 * LocalDensity.current.fontScale).dp + 16.dp)
+}
+
 /** A list of songs: paged with Prev/Next when "Paged lists" is on, otherwise scrollable. */
 @Composable
 internal fun TrackList(
@@ -459,7 +487,7 @@ internal fun TrackList(
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         if (Prefs.pagedLists) {
-            val rowHeight = 64.dp
+            val rowHeight = listRowHeight()
             val navHeight = 56.dp
             val perPage = ((maxHeight - navHeight) / rowHeight).toInt().coerceAtLeast(1)
             val pages = ((tracks.size + perPage - 1) / perPage).coerceAtLeast(1)
@@ -505,7 +533,8 @@ private fun ProgressRow() {
     val track by Radio.track.collectAsState()
     var pos by remember { mutableLongStateOf(0L) }
     var dur by remember { mutableLongStateOf(C.TIME_UNSET) }
-    LaunchedEffect(interval, track) {
+    val player by Radio.activePlayer.collectAsState()
+    LaunchedEffect(interval, track, player) {
         while (true) {
             pos = Radio.player.currentPosition
             dur = Radio.player.duration
@@ -827,7 +856,7 @@ private fun StationItemView(
                 pinned = s.token in Prefs.pinned,
                 onPin = { Prefs.togglePin(s.token) },
                 onLongClick = { openDetail(s) },
-            ) { Radio.play(s); onPicked() }
+            ) { Radio.open(s); onPicked() }
         }
     }
 }
@@ -839,7 +868,7 @@ private fun PagedStations(
     onPicked: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val rowHeight = 64.dp
+    val rowHeight = listRowHeight()
     BoxWithConstraints(modifier) {
         val navHeight = 64.dp
         val perPage = ((maxHeight - navHeight) / rowHeight).toInt().coerceAtLeast(1)
@@ -874,28 +903,37 @@ private fun PagedStations(
 private val SETTINGS_PAGES = listOf(
     "Appearance", "Audio", "Power saving", "Background playback", "Liked & disliked songs", "Android Auto", "About",
 )
+private const val LIBRARY_PAGE = 4
 private val SLEEP_OPTIONS = intArrayOf(0, 15, 30, 45, 60, 90)
 
 @Composable
 fun SettingsScreen() {
     val context = LocalContext.current
     var page by rememberSaveable { mutableIntStateOf(-1) }
+    BackHandler(enabled = page >= 0) { page = -1 }
     Column(Modifier.fillMaxSize()) {
         if (page < 0) {
-            SETTINGS_PAGES.forEachIndexed { i, title -> NavRow(title) { page = i } }
-            Spacer(Modifier.weight(1f))
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                SETTINGS_PAGES.forEachIndexed { i, title -> NavRow(title) { page = i } }
+            }
+            Spacer(Modifier.height(8.dp))
             Btn("Quit app", Modifier.fillMaxWidth()) { quitApp(context) }
         } else {
             Btn("‹  ${SETTINGS_PAGES[page]}", Modifier.fillMaxWidth(), compact = true) { page = -1 }
             Spacer(Modifier.height(8.dp))
-            when (page) {
-                0 -> AppearanceSettings()
-                1 -> QualitySettings()
-                2 -> PowerSettings()
-                3 -> BackgroundSettings()
-                5 -> CarSettings()
-                6 -> AboutSettings()
-                else -> Box(Modifier.weight(1f)) { LibraryScreen() }
+            if (page == LIBRARY_PAGE) {
+                Box(Modifier.weight(1f)) { LibraryScreen() }
+            } else {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    when (page) {
+                        0 -> AppearanceSettings()
+                        1 -> QualitySettings()
+                        2 -> PowerSettings()
+                        3 -> BackgroundSettings()
+                        5 -> CarSettings()
+                        else -> AboutSettings()
+                    }
+                }
             }
         }
     }
@@ -928,7 +966,9 @@ private fun SizeRow(label: String, percent: Int, onStep: (Int) -> Unit) {
         Btn("−", Modifier.width(52.dp), compact = true) { onStep(-1) }
         Text(
             "$percent%",
-            Modifier.width(68.dp),
+            Modifier.widthIn(min = 68.dp).padding(horizontal = 4.dp),
+            maxLines = 1,
+            softWrap = false,
             textAlign = TextAlign.Center,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.primary,
@@ -1027,7 +1067,8 @@ private fun AboutSettings() {
     val installed = remember { Updater.installedVersion(context) }
     val user = remember { Prefs.savedLogin()?.first }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    var confirm by rememberSaveable { mutableStateOf<String?>(null) }
+
     Text("Paper for Pandora", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
     Text(
         "An unofficial, e-ink-friendly Pandora client. Not affiliated with or endorsed by Pandora. It uses " +
@@ -1076,12 +1117,34 @@ private fun AboutSettings() {
             "each install. An update must be signed with the same key as the installed app.",
     )
     Spacer(Modifier.height(16.dp))
-    Btn("Clear play history", Modifier.fillMaxWidth()) { Radio.clearHistory() }
+    Btn("Clear play history", Modifier.fillMaxWidth()) { confirm = CLEAR_HISTORY }
     Spacer(Modifier.height(8.dp))
-    Btn("Sign out", Modifier.fillMaxWidth()) { Radio.signOut() }
+    Btn("Sign out", Modifier.fillMaxWidth()) { confirm = SIGN_OUT }
     Hint("Signing out also clears the saved play history on this device.")
+
+    confirm?.let { action ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text("$action?") },
+            text = {
+                Text(
+                    if (action == SIGN_OUT) "You'll need your Pandora email and password to sign back in."
+                    else "The History list will be emptied for every station.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = null
+                    if (action == SIGN_OUT) Radio.signOut() else Radio.clearHistory()
+                }) { Text(action) }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
+        )
     }
 }
+
+private const val CLEAR_HISTORY = "Clear play history"
+private const val SIGN_OUT = "Sign out"
 
 /** Shown at the top of the app when a newer release exists, and while it downloads. */
 @Composable
@@ -1122,7 +1185,7 @@ private fun NavRow(title: String, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 64.dp)
+            .heightIn(min = 52.dp)
             .then(plainClick(onClick)),
         verticalAlignment = Alignment.CenterVertically,
     ) {

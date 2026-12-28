@@ -40,6 +40,8 @@ data class Track(
     val rating: Int = 0,
     /** Pandora's web page for the song, if it gave one; used when sharing. */
     val shareUrl: String? = null,
+    /** The stream's media type, which a cast device needs to be told. */
+    val mimeType: String = "audio/mp4",
 ) {
     /**
      * Identifies a song by artist and title, the same on every station. Pandora gives each play a
@@ -172,7 +174,11 @@ class PandoraApi {
     }
 
     /** [quality] is 0 (high), 1 (medium) or 2 (low); the other streams are fallbacks if that one is missing. */
-    fun getPlaylist(station: Station, quality: Int = 0): List<Track> = authed {
+    fun getPlaylist(station: Station, quality: Int = 0): List<Track> =
+        // Art is checked after the request, outside the API lock, so ratings aren't held up behind it.
+        fillMissingArt(requestPlaylist(station, quality))
+
+    private fun requestPlaylist(station: Station, quality: Int): List<Track> = authed {
         val order = when (quality) {
             0 -> listOf("highQuality", "mediumQuality", "lowQuality")
             1 -> listOf("mediumQuality", "lowQuality", "highQuality")
@@ -180,12 +186,12 @@ class PandoraApi {
         }
         val items = call("station.getPlaylist", JSONObject().put("stationToken", station.token))
             .getJSONArray("items")
-        val tracks = (0 until items.length()).mapNotNull { i ->
+        (0 until items.length()).mapNotNull { i ->
             val o = items.getJSONObject(i)
             // Only entries that carry an audio stream are playable tracks.
             val urls = o.optJSONObject("audioUrlMap") ?: return@mapNotNull null
-            val audio = order.firstNotNullOfOrNull { q ->
-                urls.optJSONObject(q)?.optString("audioUrl")?.takeIf { it.isNotEmpty() }
+            val stream = order.firstNotNullOfOrNull { q ->
+                urls.optJSONObject(q)?.takeIf { it.optString("audioUrl").isNotEmpty() }
             } ?: return@mapNotNull null
             val art = artCandidates(o)
             Track(
@@ -195,12 +201,12 @@ class PandoraApi {
                 album = o.optString("albumName"),
                 artUrl = o.optString("albumArtUrl").takeIf { it.isNotEmpty() } ?: art.firstOrNull(),
                 artUrls = art,
-                audioUrl = audio,
+                audioUrl = stream.optString("audioUrl"),
+                mimeType = if (stream.optString("encoding").startsWith("mp3")) "audio/mpeg" else "audio/mp4",
                 rating = o.optInt("songRating"),
                 shareUrl = o.optString("songDetailUrl").takeIf { it.isNotEmpty() }?.replaceFirst("http://", "https://"),
             )
         }
-        fillMissingArt(tracks)
     }
 
     /**
@@ -212,7 +218,12 @@ class PandoraApi {
         if (tracks.isEmpty()) return tracks
         val jobs = tracks.map { t -> java.util.concurrent.Callable { ArtLookup.working(t.artUrls) ?: ArtLookup.find(t.artist, t.title) } }
         val pool = java.util.concurrent.Executors.newFixedThreadPool(jobs.size)
-        val found = try { pool.invokeAll(jobs).map { runCatching { it.get() }.getOrNull() } } finally { pool.shutdown() }
+        // A slow art server must not delay the music for long; unfinished lookups are dropped.
+        val found = try {
+            pool.invokeAll(jobs, ART_TIMEOUT_SECONDS, TimeUnit.SECONDS).map { runCatching { it.get() }.getOrNull() }
+        } finally {
+            pool.shutdownNow()
+        }
         return tracks.zip(found).map { (t, url) ->
             if (url == null) t else t.copy(artUrl = url, artUrls = listOf(url) + t.artUrls.filter { it != url })
         }
@@ -256,11 +267,9 @@ class PandoraApi {
                 SearchHit(it.optString("musicToken"), it.optString("stationName"), "Genre station", HitKind.GENRE)
             },
         ).let { r ->
-            SearchResults(
-                r.artists.filter { it.token.isNotEmpty() },
-                r.songs.filter { it.token.isNotEmpty() },
-                r.genres.filter { it.token.isNotEmpty() },
-            )
+            // The lists are keyed by token on screen, so a repeated one must be dropped.
+            fun clean(hits: List<SearchHit>) = hits.filter { it.token.isNotEmpty() }.distinctBy { it.token }
+            SearchResults(clean(r.artists), clean(r.songs), clean(r.genres))
         }
     }
 
@@ -435,6 +444,7 @@ class PandoraApi {
         const val HOST = "tuner.pandora.com"
         const val INVALID_AUTH_TOKEN = 1001
         const val INVALID_PARTNER_LOGIN = 1002
+        const val ART_TIMEOUT_SECONDS = 8L
 
         // Public "android" partner credentials, as documented in the API write-up above.
         const val PARTNER_USER = "android"

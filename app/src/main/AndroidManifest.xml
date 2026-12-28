@@ -27,6 +27,11 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- "Play <station> on Pandora Paper". -->
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <service
@@ -70,6 +75,11 @@
             android:name=".ArtProvider"
             android:authorities="${applicationId}.art"
             android:exported="true" />
+
+        <!-- Casting to Chromecast and other Google Cast devices. -->
+        <meta-data
+            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
+            android:value="app.einkradio.CastOptionsProvider" />
 
         <!-- Declares this as a media app for Android Auto. -->
         <meta-data

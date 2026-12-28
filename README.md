@@ -16,6 +16,9 @@ An unofficial Android client for Pandora, built for e-ink screens. The app appea
   greys or animations, grayscale art, paged lists and slow-refresh progress for e-ink panels.
 - Media-session controls (lock screen, Bluetooth), sleep timer, low-battery pause, resume of the last
   station on launch, and a Quit button.
+- **Cast:** the Cast button on the Playing screen plays on a Chromecast or other Google Cast device on the
+  same Wi-Fi network. It needs Google Play services.
+- A home-screen widget with the same controls as the notification.
 
 It talks to Pandora's unofficial JSON v5 API (<http://6xq.net/playground/pandora-apidoc/json/>), which is
 reverse-engineered and can break at any time. The client does not block ads or enforce or bypass skip
@@ -28,12 +31,11 @@ The app is a media app for Android Auto: your stations (pinned first) appear in 
 Like and Dislike buttons sit on the now-playing screen. Because the app is installed from an APK rather than
 the Play Store, Android Auto hides it until you turn on developer mode: open Android Auto settings, tap the
 version number about ten times, open the developer settings from the menu, and enable **Unknown sources**.
-This has not yet been tried in a car or the Desktop Head Unit.
 
 ## Building
 
-Needs JDK 17 and the Android SDK (platform 35). Open the folder in Android Studio, or install the SDK and
-Gradle 8.9 and run `gradle :app:assembleDebug`. The APK is written to
+Needs JDK 17 or 21 and the Android SDK (platform 35). Open the folder in Android Studio, or install the SDK and
+Gradle 8.14 and run `gradle :app:assembleDebug`. The APK is written to
 `app/build/outputs/apk/debug/app-debug.apk`.
 
 Built and tested during development on a real device with a live Pandora account.

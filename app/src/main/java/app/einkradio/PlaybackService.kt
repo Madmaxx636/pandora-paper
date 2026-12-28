@@ -18,6 +18,7 @@ import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import app.einkradio.pandora.Station
 import com.google.common.collect.ImmutableList
@@ -31,6 +32,7 @@ import kotlinx.coroutines.cancel
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -52,6 +54,15 @@ class PlaybackService : MediaLibraryService() {
             .setSessionActivity(openPlayerIntent())
             .build()
         session = librarySession
+
+        // Follow the queue to a cast device and back.
+        scope.launch {
+            Radio.activePlayer.filterNotNull().collect { active ->
+                if ((librarySession.player as ForwardingPlayer).wrappedPlayer !== active) {
+                    librarySession.player = RadioPlayer(active)
+                }
+            }
+        }
 
         // Keep the Like button's state in step with the playing song.
         scope.launch {
@@ -219,7 +230,7 @@ class PlaybackService : MediaLibraryService() {
             }
             return Futures.immediateFuture(
                 if (item != null) LibraryResult.ofItem(item, null)
-                else LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE),
+                else LibraryResult.ofError(SessionError.ERROR_BAD_VALUE),
             )
         }
 
@@ -262,9 +273,16 @@ class PlaybackService : MediaLibraryService() {
             startIndex: Int,
             startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            // A spoken request ("play jazz") arrives as an item carrying only the search words.
+            mediaItems.firstOrNull()?.requestMetadata?.searchQuery?.let { query ->
+                Radio.playSearch(query)
+                return Futures.immediateFuture(
+                    MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET),
+                )
+            }
             val id = mediaItems.firstOrNull()?.mediaId
             if (id != null && id.startsWith(STATION_PREFIX)) {
-                Radio.stations.value.firstOrNull { STATION_PREFIX + it.token == id }?.let { Radio.play(it) }
+                Radio.stations.value.firstOrNull { STATION_PREFIX + it.token == id }?.let { Radio.open(it) }
                 return Futures.immediateFuture(
                     MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET),
                 )
@@ -284,10 +302,6 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * Replay first, then Dislike and Like. The car puts the first extra button beside play/skip and the
-     * rest together on the right, which is how the official app's controls are arranged.
-     */
     /** Opens the app on its Playing tab. */
     private fun openPlayerIntent(): PendingIntent = PendingIntent.getActivity(
         this,
@@ -298,6 +312,10 @@ class PlaybackService : MediaLibraryService() {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
+    /**
+     * Replay first, then Dislike and Like. The car puts the first extra button beside play/skip and the
+     * rest together on the right, which is how the official app's controls are arranged.
+     */
     private fun buttons(liked: Boolean): ImmutableList<CommandButton> = ImmutableList.of(
         CommandButton.Builder()
             .setDisplayName("Replay earlier song")

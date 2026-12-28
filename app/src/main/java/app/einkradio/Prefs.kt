@@ -3,7 +3,6 @@ package app.einkradio
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -124,11 +123,19 @@ object Prefs {
     fun init(context: Context) {
         settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
         val key = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
-        secure = EncryptedSharedPreferences.create(
+        fun openLogin() = EncryptedSharedPreferences.create(
             context, "login", key,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
         )
+        // The stored login can become unreadable if Android loses its key. Signing in again is better
+        // than crashing on every launch.
+        secure = try {
+            openLogin()
+        } catch (e: Exception) {
+            context.deleteSharedPreferences("login")
+            openLogin()
+        }
         // Older builds stored a single e-ink flag instead of a theme.
         val legacy = if (settings.getBoolean("eink", true)) THEME_WHITE else THEME_COLOR
         theme = settings.getInt("theme", legacy).coerceIn(THEME_LABELS.indices)

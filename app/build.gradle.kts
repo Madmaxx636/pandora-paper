@@ -21,8 +21,8 @@ android {
         applicationId = "app.einkradio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 131
-        versionName = "1.3.1"
+        versionCode = 140
+        versionName = "1.4.0"
     }
 
     signingConfigs {
@@ -53,6 +53,10 @@ android {
     buildFeatures {
         compose = true
     }
+    lint {
+        // Most of Media3 is marked unstable; the app uses it knowingly, with its version pinned.
+        disable += "UnsafeOptInUsageError"
+    }
 }
 
 dependencies {
@@ -66,6 +70,7 @@ dependencies {
 
     implementation("androidx.media3:media3-exoplayer:1.6.1")
     implementation("androidx.media3:media3-session:1.6.1")
+    implementation("androidx.media3:media3-cast:1.6.1")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")

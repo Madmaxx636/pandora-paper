@@ -53,6 +53,11 @@ object Radio {
     private val tracks = HashMap<String, Track>()
     private var refilling = false
     private var resumePending = false
+    private var searchPending: String? = null
+    /** Counts station starts, so a slow one can't overwrite a station picked after it. */
+    private var playRequest = 0
+    /** Set when the saved login failed for want of a connection, so it is tried again when one appears. */
+    private var loginOffline = false
 
     // The walk back that Replay does through the history: the history when it started, how far along it
     // is, and a counter so each replayed copy gets its own id. Null means no walk is in progress.
@@ -77,8 +82,17 @@ object Radio {
     // Held so the service binding lives as long as the process.
     private var controller: ListenableFuture<MediaController>? = null
 
-    lateinit var player: ExoPlayer
+    /** This phone's own player. */
+    private lateinit var local: ExoPlayer
+
+    /** Whichever player has the queue: [local], or a cast device's while casting. */
+    lateinit var player: Player
         private set
+
+    /** [player] again, observable, so the media session can follow it. */
+    val activePlayer = MutableStateFlow<Player?>(null)
+
+    val isCasting: Boolean get() = player !== local
 
     val loggedIn = MutableStateFlow(false)
 
@@ -140,63 +154,108 @@ object Radio {
             }
         }.build()
 
-        player = ExoPlayer.Builder(context)
+        local = ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, Prefs.yieldFocus)
             .setHandleAudioBecomingNoisy(Prefs.pauseOnUnplug)
             // Keep the CPU and Wi-Fi awake while playing so streaming survives a screen-off.
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
-
-        player.addListener(object : Player.Listener {
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                val previous = track.value
-                val next = mediaItem?.let { tracks[it.mediaId] }
-                val previousWasReplay = previous?.id?.startsWith(REPLAY_PREFIX) == true
-                // A replayed copy isn't added to the history, or going back would loop over the same songs.
-                if (previous != null && !previousWasReplay && previous.id != next?.id) {
-                    history.value = trimHistory(listOf(previous) + history.value)
-                    Prefs.saveHistory(history.value)
-                }
-                // Moving off a replayed song to anything but another replay ends the walk back.
-                if (previousWasReplay && next?.id?.startsWith(REPLAY_PREFIX) != true) replaySource = null
-                track.value = next
-                publishQueue()
-                // Songs already played stay in the queue otherwise, and "previous" would go back to them.
-                scope.launch(Dispatchers.Main) { prunePlayed() }
-                if (player.mediaItemCount - player.currentMediaItemIndex <= REFILL_WHEN_REMAINING) refill()
-            }
-
-            override fun onAudioSessionIdChanged(audioSessionId: Int) = applyBoost()
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                Radio.isPlaying.value = isPlaying
-                watchBattery(isPlaying)
-                schedulePauseStop(paused = !isPlaying && !player.playWhenReady)
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) recoveries = 0
-            }
-
-            override fun onPlayerError(e: PlaybackException) {
-                // Stream links expire, so after a long pause the song, and every one queued behind it, can
-                // fail to load. Skipping along the queue only finds more dead links and leaves the player
-                // stopped. Starting the station again fetches fresh ones; give up after a few tries in a row.
-                val s = station.value
-                if (s != null && recoveries < MAX_RECOVERIES) {
-                    recoveries++
-                    play(s)
-                } else {
-                    error.value = "Playback error: ${e.errorCodeName}"
-                }
-            }
-        })
+        player = local
+        activePlayer.value = local
+        local.addListener(listener)
 
         applyBoost()
         resumeWhenOnline()
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         controller = MediaController.Builder(context, token).buildAsync()
+        Cast.init(appContext)
+    }
+
+    private val listener = object : Player.Listener {
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val previous = track.value
+            val next = mediaItem?.let { tracks[it.mediaId] }
+            // A cast device can briefly report nothing, or an unnamed item, while it loads; that isn't a new song.
+            if (next == null && isCasting) return
+            val previousWasReplay = previous?.id?.startsWith(REPLAY_PREFIX) == true
+            // A replayed copy isn't added to the history, or going back would loop over the same songs.
+            if (previous != null && !previousWasReplay && previous.id != next?.id) {
+                history.value = trimHistory(listOf(previous) + history.value)
+                Prefs.saveHistory(history.value)
+            }
+            // Moving off a replayed song to anything but another replay ends the walk back.
+            if (previousWasReplay && next?.id?.startsWith(REPLAY_PREFIX) != true) replaySource = null
+            track.value = next
+            publishQueue()
+            // Songs already played stay in the queue otherwise, and "previous" would go back to them.
+            scope.launch(Dispatchers.Main) { prunePlayed() }
+            if (player.mediaItemCount - player.currentMediaItemIndex <= REFILL_WHEN_REMAINING) refill()
+        }
+
+        // A cast device reports its queue a moment after it is changed, not at once.
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) = publishQueue()
+
+        override fun onAudioSessionIdChanged(audioSessionId: Int) = applyBoost()
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            Radio.isPlaying.value = isPlaying
+            watchBattery(isPlaying)
+            schedulePauseStop(paused = !isPlaying && !player.playWhenReady)
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY) recoveries = 0
+        }
+
+        override fun onPlayerError(e: PlaybackException) {
+            // Stream links expire, so after a long pause the song, and every one queued behind it, can
+            // fail to load. Skipping along the queue only finds more dead links and leaves the player
+            // stopped. Starting the station again fetches fresh ones; give up after a few tries in a row.
+            val s = station.value
+            if (s != null && recoveries < MAX_RECOVERIES) {
+                recoveries++
+                play(s, autoPlay = player.playWhenReady)
+            } else {
+                error.value = "Playback error: ${e.errorCodeName}"
+            }
+        }
+    }
+
+    /**
+     * Moves the queue to [next] (a cast device, or back to this phone) and carries on from the same spot.
+     * Coming back from a cast device it stays paused, so the phone doesn't start playing out loud by itself.
+     */
+    fun switchPlayer(next: Player?) {
+        val target = next ?: local
+        val old = player
+        if (target === old) return
+        val queue = listOfNotNull(track.value) + upNext.value
+        val position = old.currentPosition.coerceAtLeast(0)
+        val playWhenReady = next != null && old.playWhenReady
+        old.removeListener(listener)
+        old.stop()
+        old.clearMediaItems()
+        player = target
+        target.addListener(listener)
+        if (queue.isNotEmpty()) {
+            queue.forEach { tracks[it.id] = it }
+            target.playWhenReady = playWhenReady
+            target.setMediaItems(queue.map(::mediaItem), 0, position)
+            target.prepare()
+        }
+        isPlaying.value = target.isPlaying
+        activePlayer.value = target
+    }
+
+    /** A cast device couldn't play the current song; move on, but not for ever. */
+    fun onCastError() {
+        if (recoveries < MAX_RECOVERIES) {
+            recoveries++
+            skip()
+        } else {
+            error.value = "The cast device couldn't play these songs"
+        }
     }
 
     /**
@@ -221,6 +280,8 @@ object Radio {
     }
 
     fun signIn(user: String, pass: String) {
+        if (busy.value && restoring.value) return
+        loginOffline = false
         scope.launch {
             busy.value = true
             error.value = null
@@ -237,6 +298,10 @@ object Radio {
                     resumePending = false
                     startLastStation()
                 }
+                searchPending?.let { searchPending = null; playSearch(it) }
+            } catch (e: java.io.IOException) {
+                loginOffline = true
+                error.value = "Couldn't reach Pandora. Check your connection."
             } catch (e: Exception) {
                 resumePending = false
                 error.value = e.message ?: "Sign-in failed"
@@ -264,6 +329,12 @@ object Radio {
     }
 
     fun signOut() {
+        Cast.disconnect()
+        setSleepTimer(0)
+        loginOffline = false
+        searchPending = null
+        playRequest++
+        busy.value = false
         player.stop()
         player.clearMediaItems()
         tracks.clear()
@@ -283,37 +354,61 @@ object Radio {
         loggedIn.value = false
     }
 
-    fun play(s: Station) {
+    fun play(s: Station, autoPlay: Boolean = true) {
         if (blockedByNetwork()) {
             error.value = WIFI_ONLY_MESSAGE
             return
         }
+        val request = ++playRequest
         scope.launch {
             busy.value = true
             error.value = null
             try {
                 val quality = audioQuality()
                 val batch = withContext(Dispatchers.IO) { api.getPlaylist(s, quality) }
+                if (request != playRequest) return@launch
                 station.value = s
                 Prefs.saveLastStation(s.token)
                 Prefs.addRecentStation(s.token)
-                player.clearMediaItems()
-                tracks.clear()
-                enqueue(batch)
+                replaySource = null
+                // Set first: a cast device reads it as the queue is loaded.
+                player.playWhenReady = autoPlay
+                enqueue(batch, replace = true)
                 player.prepare()
-                player.play()
             } catch (e: Exception) {
-                error.value = e.message ?: "Could not start station"
+                if (request == playRequest) error.value = e.message ?: "Could not start station"
             } finally {
-                busy.value = false
+                if (request == playRequest) busy.value = false
             }
+        }
+    }
+
+    /** Picking a station from a list: the one already playing carries on instead of starting over. */
+    fun open(s: Station) {
+        if (station.value?.token == s.token && player.mediaItemCount > 0) resume() else play(s)
+    }
+
+    /** "Play X on Pandora Paper": the station named like [query], else the last one played. */
+    fun playSearch(query: String) {
+        if (!loggedIn.value) {
+            searchPending = query
+            return
+        }
+        val q = query.trim()
+        val match = stations.value.firstOrNull { q.isNotEmpty() && it.name.contains(q, ignoreCase = true) }
+            ?: stations.value.firstOrNull { q.isNotEmpty() && q.contains(it.name.removeSuffix(" Radio"), ignoreCase = true) }
+        when {
+            match != null -> open(match)
+            q.isEmpty() && station.value != null -> resume()
+            q.isEmpty() -> startLastStation()
+            else -> error.value = "No station called \"$q\""
         }
     }
 
     /** Applies the background-playback settings that can change while the player is running. */
     fun applyPlaybackPrefs() {
-        player.setAudioAttributes(audioAttributes, Prefs.yieldFocus)
-        player.setHandleAudioBecomingNoisy(Prefs.pauseOnUnplug)
+        local.setAudioAttributes(audioAttributes, Prefs.yieldFocus)
+        local.setHandleAudioBecomingNoisy(Prefs.pauseOnUnplug)
     }
 
     /**
@@ -325,9 +420,10 @@ object Radio {
         batteryJob?.cancel()
         pauseStopJob?.cancel()
         // Our own controller keeps the service bound, so it has to go before the service can stop.
+        Cast.disconnect()
         controller?.let { MediaController.releaseFuture(it) }
         controller = null
-        player.release()
+        local.release()
         appContext.stopService(Intent(appContext, PlaybackService::class.java))
     }
 
@@ -336,6 +432,8 @@ object Radio {
         player.stop()
         player.clearMediaItems()
         tracks.clear()
+        track.value = null
+        upNext.value = emptyList()
     }
 
     fun setSleepTimer(minutes: Int) {
@@ -432,10 +530,13 @@ object Radio {
         val target = source[replayPos++]
         // A copy with its own id, so the queue treats it as a new item and the history can tell it apart.
         val copy = target.copy(id = "$REPLAY_PREFIX${replayCount++}:${target.id}")
-        tracks[copy.id] = copy
-        player.addMediaItem(player.currentMediaItemIndex + 1, mediaItem(copy))
-        player.seekToNextMediaItem()
-        player.play()
+        // The queue is replaced in one go: a cast device applies changes late, so adding the song and
+        // then skipping to it would skip to the wrong one.
+        val queue = listOf(copy) + upNext.value
+        queue.forEach { tracks[it.id] = it }
+        player.playWhenReady = true
+        player.setMediaItems(queue.map(::mediaItem))
+        player.prepare()
     }
 
     /**
@@ -447,7 +548,10 @@ object Radio {
         cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) {
                 scope.launch {
-                    if (station.value != null && player.playWhenReady &&
+                    val saved = Prefs.savedLogin()
+                    if (loginOffline && !loggedIn.value && saved != null) {
+                        autoLogin()
+                    } else if (!isCasting && station.value != null && player.playWhenReady &&
                         (player.playerError != null || player.playbackState == Player.STATE_IDLE)
                     ) {
                         recoveries = 0
@@ -465,7 +569,7 @@ object Radio {
         runCatching {
             enhancer?.release()
             enhancer = null
-            val session = player.audioSessionId
+            val session = local.audioSessionId
             if (Prefs.boostDb > 0 && session != C.AUDIO_SESSION_ID_UNSET) {
                 enhancer = android.media.audiofx.LoudnessEnhancer(session).apply {
                     setTargetGain(Prefs.boostDb * 100)
@@ -533,10 +637,6 @@ object Radio {
         }
     }
 
-    /**
-     * Thumbs-down, or undo it if the song is already disliked. Disliking the playing song skips it,
-     * disliking a queued song drops it from the queue, and a played song just keeps the rating.
-     */
     /** Tells Pandora not to play this song for a while, then moves on. */
     fun tiredOfSong() {
         val t = track.value ?: return
@@ -550,6 +650,10 @@ object Radio {
         }
     }
 
+    /**
+     * Thumbs-down, or undo it if the song is already disliked. Disliking the playing song skips it,
+     * disliking a queued song drops it from the queue, and a played song just keeps the rating.
+     */
     fun ban(target: Track? = track.value) {
         val t = target ?: return
         val key = t.ratingKey
@@ -741,6 +845,7 @@ object Radio {
     private fun refill() {
         val s = station.value ?: return
         if (refilling) return
+        val request = playRequest
         if (blockedByNetwork()) {
             error.value = WIFI_ONLY_MESSAGE
             return
@@ -750,11 +855,11 @@ object Radio {
             try {
                 val quality = audioQuality()
                 val batch = withContext(Dispatchers.IO) { api.getPlaylist(s, quality) }
-                if (station.value == s) {
+                if (station.value == s && request == playRequest) {
                     val wasEnded = player.playbackState == Player.STATE_ENDED
                     enqueue(batch)
                     if (wasEnded) {
-                        player.seekToNextMediaItem()
+                        if (player.hasNextMediaItem()) player.seekToNextMediaItem()
                         player.prepare()
                         player.play()
                     }
@@ -767,7 +872,8 @@ object Radio {
         }
     }
 
-    private fun enqueue(batch: List<Track>) {
+    /** Adds [batch] to the end of the queue, or makes it the whole queue with [replace]. */
+    private fun enqueue(batch: List<Track>, replace: Boolean = false) {
         // A song with no art of its own falls back to the station's art.
         val stationArt = station.value?.artUrl
         val stationToken = station.value?.token
@@ -775,11 +881,14 @@ object Radio {
             val art = if (stationArt != null && stationArt !in it.artUrls) it.artUrls + stationArt else it.artUrls
             it.copy(artUrls = art, stationToken = stationToken)
         }
+        if (replace) tracks.clear()
         withArt.forEach { tracks[it.id] = it }
         // Pandora marks songs you've already thumbed up; show them as loved.
         val alreadyLoved = withArt.filter { it.rating > 0 && it.ratingKey !in loved.value }
         if (alreadyLoved.isNotEmpty()) loved.value = loved.value + alreadyLoved.associate { it.ratingKey to "" }
-        player.addMediaItems(withArt.map(::mediaItem))
+        // A cast device with nothing loaded ignores additions, so an empty queue is set instead.
+        if (replace || player.mediaItemCount == 0) player.setMediaItems(withArt.map(::mediaItem))
+        else player.addMediaItems(withArt.map(::mediaItem))
         publishQueue()
     }
 
@@ -809,6 +918,7 @@ object Radio {
         return MediaItem.Builder()
             .setMediaId(t.id)
             .setUri(t.audioUrl)
+            .setMimeType(t.mimeType)
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(t.title)

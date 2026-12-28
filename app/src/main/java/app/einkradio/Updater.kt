@@ -217,6 +217,7 @@ object Updater {
         }
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.P)
     private fun fingerprints(info: android.content.pm.PackageInfo): Set<String> =
         info.signingInfo?.apkContentsSigners.orEmpty().map { signer ->
             MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()).joinToString("") { "%02x".format(it) }

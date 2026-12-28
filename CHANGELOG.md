@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.0
+- Added casting to Chromecast and other Google Cast devices, from a Cast button on the Playing screen. Needs Google Play services; without them the button isn't shown. Disconnecting brings the song back to the phone, paused.
+- Added "Play <station> on Pandora Paper" voice requests.
+- The sign-in screen remembers your email and can retry the saved login; if the app started with no connection, it signs in by itself when one appears.
+- Back on a settings page returns to the settings list instead of closing the app, and settings pages scroll, so large text no longer pushes options off screen.
+- List rows grow with the text size instead of clipping it.
+- Picking the station that's already playing carries on with it instead of starting over.
+- Sign out and Clear play history now ask first.
+- "Tired of this song" is now "Tired of it", and the "Now playing" switch is "Now", so both fit on one line.
+- Fixed likes, dislikes and other actions waiting several seconds while cover art was being checked, and capped how long art can delay a song.
+- Fixed tapping two stations quickly sometimes starting the first one.
+- Fixed the widget's Play button doing nothing when no station was loaded, and the widget ignoring theme and album art changes.
+- Fixed possible crashes from a repeated search result or an unreadable saved login.
+
 ## 1.3.1
 - Fixed liked and disliked songs sometimes showing as unrated in History and Up next. Songs are now matched ignoring bracketed notes like "(Holiday)" or "(Remastered)" and "feat." tails, which Pandora words differently in a playlist and in your rated list. Likes and dislikes are also saved on the device, so they show straight away after a restart, and a station whose list fails to load is tried a second time.
 - Share now sends the title, artist, album, station and Pandora's link for the song (when Pandora provides one), not just the title.
